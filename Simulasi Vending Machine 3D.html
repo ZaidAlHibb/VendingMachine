@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Simulasi Vending Machine 3D</title>
+<meta name="claude:search" content="Simulasi 3D vending machine snack dan minuman. Atur saldo dengan slider potensiometer, klik tombol berwarna, lalu layar LCD, servo, dan buzzer bekerja seperti rangkaian Arduino. Mirip simulator Wokwi dengan tampilan mesin 3D.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg1:#e6edf5;--bg2:#b9c7d9;--pn:#ffffffe6;--tx:#17202e;--bd:#00000026;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg1:#1d2636;--bg2:#0c1018;--pn:#18202ee8;--tx:#e8edf5;--bd:#ffffff26}}
+:root[data-theme="dark"]{--bg1:#1d2636;--bg2:#0c1018;--pn:#18202ee8;--tx:#e8edf5;--bd:#ffffff26}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(circle at 50% 35%,var(--bg1),var(--bg2));color:var(--tx);font:14px system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#ui{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(600px,100%);box-sizing:border-box;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid var(--bd);border-radius:14px 14px 0 0;backdrop-filter:blur(8px)}
+#ui label{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px}
+#mv{font:700 20px ui-monospace,Consolas,monospace;letter-spacing:.03em}
+#pot{width:100%;margin:0 0 10px;accent-color:#e63946}
+#pot:disabled{opacity:.55}
+#btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:6px}
+#btns button{border:0;border-bottom:4px solid var(--c);background:var(--bg1);color:var(--tx);border-radius:8px;padding:7px 4px;font:inherit;font-size:12px;display:flex;flex-direction:column;cursor:pointer;transition:transform .12s}
+#btns button:hover{transform:translateY(-2px)}
+#btns button:active{transform:translateY(1px)}
+.busy #btns button{opacity:.45;cursor:wait}
+small{display:block;margin-top:8px;opacity:.7;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <label for="pot"><span>Saldo (potensiometer)</span><b id="mv"></b></label>
+  <input type="range" id="pot" min="0" max="1023" value="591">
+  <div id="btns"></div>
+  <small>Seret mesin untuk memutar. Klik tombol di mesin atau di sini untuk membeli.</small>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const ITEMS=[
+ {n:"Roti Coklat",p:15000,col:0xe63946,shape:"box"},
+ {n:"Teh Botol",p:12000,col:0x2a9d3f,shape:"cyl"},
+ {n:"Keripik Kentang",p:10000,col:0xf4d03f,shape:"box"},
+ {n:"Kopi Kaleng",p:17000,col:0x2f6fe0,shape:"cyl"},
+ {n:"Paket Hemat",p:20000,col:0xbdbdbd,shape:"box"}
+];
+const COLS=20; let money=0, busy=true;
+
+/* ---------- 3D scene ---------- */
+const cv=$("c"), R=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2)); R.shadowMap.enabled=true; R.shadowMap.type=THREE.PCFSoftShadowMap;
+const S=new THREE.Scene(), cam=new THREE.PerspectiveCamera(40,1,.1,100);
+S.add(new THREE.HemisphereLight(0xffffff,0x445066,.65));
+const rim=new THREE.DirectionalLight(0x8fb4ff,.35); rim.position.set(-6,3,-4); S.add(rim);
+const glow=new THREE.PointLight(0xfff1c9,.7,6); glow.position.set(-0.6,.5,3.2); S.add(glow);
+const dl=new THREE.DirectionalLight(0xffffff,.75); dl.position.set(4,7,8); dl.castShadow=true; dl.shadow.mapSize.set(1024,1024);
+Object.assign(dl.shadow.camera,{left:-8,right:8,top:8,bottom:-8}); S.add(dl);
+const G=new THREE.Group(); G.position.y=-0.8; S.add(G);
+const mat=(c,o={})=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.6,metalness:.1},o));
+function box(w,h,d,c,x,y,z,p=G,o){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c,o));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m}
+function cyl(r,h,c,x,y,z,o){const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,24),mat(c,o));m.rotation.x=Math.PI/2;m.position.set(x,y,z);m.castShadow=true;G.add(m);return m}
+
+box(4.4,6.2,2,0x2b3a55,0,0.8,0,G,{metalness:.35,roughness:.4});
+const sc=document.createElement("canvas");sc.width=1024;sc.height=148;const sg=sc.getContext("2d");
+sg.fillStyle="#e63946";sg.fillRect(0,0,1024,148);sg.fillStyle="#fff";sg.font="900 90px Impact,Arial Black,sans-serif";sg.textAlign="center";sg.textBaseline="middle";sg.fillText("SNACK & DRINK",512,78);
+box(4.6,.7,2.2,0x222b3d,0,4.25,0);
+const sf=new THREE.Mesh(new THREE.PlaneGeometry(4.4,.64),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(sc)}));sf.position.set(0,4.25,1.11);G.add(sf);
+box(4.7,.3,2.3,0x161c28,0,-2.45,0);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(40,40),new THREE.ShadowMaterial({opacity:.3}));floor.rotation.x=-Math.PI/2;floor.position.y=-3.4;floor.receiveShadow=true;S.add(floor);                      // body
+box(2.7,3.2,.05,0x15181d,-0.6,1.3,1.02);               // window back
+box(.06,3.2,.6,0x9aa4b5,-1.975,1.3,1.3); box(.06,3.2,.6,0x9aa4b5,.775,1.3,1.3);
+box(2.76,.06,.6,0x9aa4b5,-0.6,2.9,1.3);  box(2.76,.06,.6,0x9aa4b5,-0.6,-0.3,1.3);
+const glass=new THREE.Mesh(new THREE.PlaneGeometry(2.7,3.2),mat(0x9ecbff,{transparent:true,opacity:.14}));
+glass.position.set(-0.6,1.3,1.62); G.add(glass);
+
+const mk=it=>{const cy=it.shape==="cyl";
+  const m=new THREE.Mesh(cy?new THREE.CylinderGeometry(.17,.17,.46,20):new THREE.BoxGeometry(.4,.46,.28),mat(it.col,{roughness:.35,metalness:cy?.5:.05}));
+  m.add(new THREE.Mesh(cy?new THREE.CylinderGeometry(.175,.175,.16,20):new THREE.BoxGeometry(.41,.14,.29),mat(0xfff7e6)));
+  m.castShadow=true; return m};
+function tag(t,col,w,h,x,y,z,fs=26){const c=document.createElement("canvas");c.width=512;c.height=Math.round(512*h/w);const g=c.getContext("2d");
+  g.fillStyle="#f5f1e6";g.fillRect(0,0,512,c.height);g.fillStyle="#"+col.toString(16).padStart(6,"0");g.fillRect(0,0,14,c.height);
+  g.fillStyle="#1b2230";g.font="bold "+fs+"px sans-serif";g.textAlign="center";g.textBaseline="middle";g.fillText(t,263,c.height/2);
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}));m.position.set(x,y,z);G.add(m)}
+ITEMS.forEach((it,i)=>{
+  const y=2.55-i*.58; it.slots=[];
+  box(1.95,.1,.6,0x9aa4b5,-0.975,y-.28,1.3);
+  tag(it.n+"  "+it.p/1000+" rb",it.col,1.6,.12,-0.975,y-.28,1.605);
+  [-1.5,-0.9,-0.3].forEach(x=>{const m=mk(it);m.position.set(x,y,1.3);G.add(m);it.slots.push(m)});
+});
+
+// tray + flap
+box(2.2,.05,.6,0x111111,-0.5,-1.45,1.3); box(2.2,1,.04,0x0a0a0a,-0.5,-0.95,1.02);
+box(.04,1,.6,0x222222,-1.6,-0.95,1.3); box(.04,1,.6,0x222222,0.6,-0.95,1.3);
+const flap=new THREE.Group(); flap.position.set(-0.5,-0.5,1.65); G.add(flap);
+box(2.2,.95,.05,0x3a6ea5,0,-.475,0,flap,{transparent:true,opacity:.6});
+
+// LCD
+const lc=document.createElement("canvas"); lc.width=480; lc.height=120;
+const lx=lc.getContext("2d"), tex=new THREE.CanvasTexture(lc);
+box(2.6,.8,.1,0x0e0e0e,0,3.4,1.05);
+const lcd=new THREE.Mesh(new THREE.PlaneGeometry(2.4,.6),new THREE.MeshBasicMaterial({map:tex}));
+lcd.position.set(0,3.4,1.11); G.add(lcd);
+let lines=["",""];
+function draw(){
+  lx.fillStyle="#8fb52a"; lx.fillRect(0,0,480,120);
+  lx.textAlign="center"; lx.textBaseline="middle"; lx.font="bold 34px monospace";
+  for(let r=0;r<2;r++)for(let c=0;c<COLS;c++){
+    lx.fillStyle="#82a624"; lx.fillRect(c*24+2,r*60+5,20,50);
+    lx.fillStyle="#1d2a06"; lx.fillText(lines[r][c]||" ",c*24+12,r*60+32);
+  }
+  tex.needsUpdate=true;
+}
+const pad=t=>String(t).slice(0,COLS).padEnd(COLS), ctr=t=>" ".repeat((COLS-t.length)>>1)+t;
+function L(a,b){if(a!==undefined)lines[0]=pad(a); if(b!==undefined)lines[1]=pad(b); draw()}
+
+// control panel
+box(1.3,4.6,.06,0x1c2536,1.55,0.6,1.03);
+const BTN=[[1.2,2.45],[1.9,2.45],[1.2,1.5],[1.9,1.5],[1.55,.55]], btns=[];
+ITEMS.forEach((it,i)=>{
+  cyl(.27,.08,0xe9e9e9,BTN[i][0],BTN[i][1],1.08);
+  const b=cyl(.2,.12,it.col,BTN[i][0],BTN[i][1],1.12,{emissive:it.col,emissiveIntensity:.15});
+  b.userData.i=i; btns.push(b);
+  tag(it.p/1000+" rb",it.col,.56,.16,BTN[i][0],BTN[i][1]-.4,1.07,64);
+});
+const knob=new THREE.Group(); knob.position.set(1.55,-.45,1.13); G.add(knob);
+const kc=new THREE.Mesh(new THREE.CylinderGeometry(.24,.24,.15,28),mat(0xdfe6ee)); kc.rotation.x=Math.PI/2; knob.add(kc);
+box(.04,.2,.02,0xd12f2f,0,.12,.09,knob);
+box(.55,.3,.25,0x222222,1.55,-1.0,1.15);
+const horn=new THREE.Group(); horn.position.set(1.65,-1.0,1.3); G.add(horn); box(.5,.08,.04,0xeeeeee,.2,0,0,horn);
+const buzzer=cyl(.2,.12,0x0a0a0a,1.55,-1.45,1.12,{emissive:0xff5533,emissiveIntensity:0});
+
+/* ---------- Arduino logic ---------- */
+let servoT=0, servoA=0, buzzUntil=0, drops=[], trayItem=null, ac, shown=0;
+function beep(f,ms){
+  buzzUntil=performance.now()+ms;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const o=ac.createOscillator(),g=ac.createGain();o.type="square";o.frequency.value=f;g.gain.value=.05;
+    o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+ms/1000);}catch(e){}
+}
+async function melody(){for(const f of [262,294,330,349,392,440,494,523]){beep(f,200);await sleep(260)}}
+function dispense(i){
+  if(trayItem){G.remove(trayItem);trayItem=null}
+  const it=ITEMS[i], s=it.slots[2]; s.visible=false;
+  const m=mk(it); m.position.copy(s.position); m.userData={st:0,vy:0}; G.add(m); trayItem=m; drops.push(m);
+}
+async function buy(i){
+  if(busy)return; busy=true;
+  const it=ITEMS[i], m=money, b=btns[i];
+  b.position.z-=.05; setTimeout(()=>b.position.z+=.05,150);
+  L(it.n,"");
+  if(m>=it.p){
+    const change=m-it.p; money=change;
+    L(undefined,"Memuat Item...");
+    servoT=90; dispense(i);
+    await melody(); await sleep(2000);
+    servoT=0; await sleep(3000);
+    it.slots[2].visible=true;
+    if(change>0){L("Kembalian: "+change+" IDR",""); await sleep(3000)}
+  }else{
+    L(undefined,"SALDO TAK CUKUP"); await sleep(2000);
+    L("Harga: "+it.p+" IDR","Saldo Kurang"); await sleep(3000);
+  }
+  L("Vending Machine","Saldo: "+money+" IDR"); busy=false;
+}
+
+/* ---------- UI ---------- */
+function syncUI(){
+  const v=shown*1023/50000; $("pot").value=Math.round(v); $("mv").textContent=Math.round(shown)+" IDR";
+  knob.rotation.z=-(v/1023*270-135)*Math.PI/180;
+}
+function readPot(){
+  if(busy)return; money=Math.floor(+$("pot").value*50000/1023); shown=money; syncUI(); L(undefined,"Saldo: "+money+" IDR");
+}
+$("pot").addEventListener("input",readPot);
+ITEMS.forEach((it,i)=>{
+  const b=document.createElement("button");
+  b.style.setProperty("--c","#"+it.col.toString(16).padStart(6,"0"));
+  b.innerHTML="<b>"+it.n+"</b><span>"+it.p/1000+" Ribu</span>";
+  b.onclick=()=>buy(i); $("btns").appendChild(b);
+});
+setInterval(()=>{$("ui").classList.toggle("busy",busy); $("pot").disabled=busy},100);
+
+let drag=null; const rc=new THREE.Raycaster(), mp=new THREE.Vector2();
+cv.addEventListener("pointerdown",e=>{drag={x:e.clientX,r:G.rotation.y,m:false};cv.setPointerCapture(e.pointerId)});
+cv.addEventListener("pointermove",e=>{if(!drag)return;const dx=e.clientX-drag.x;if(Math.abs(dx)>5)drag.m=true;if(drag.m)G.rotation.y=Math.max(-.9,Math.min(.9,drag.r+dx*.006))});
+cv.addEventListener("pointerup",e=>{
+  if(drag&&!drag.m){mp.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);rc.setFromCamera(mp,cam);
+    const h=rc.intersectObjects(btns)[0]; if(h)buy(h.object.userData.i);}
+  drag=null;
+});
+function rs(){
+  const w=innerWidth,h=innerHeight; R.setSize(w,h,false); cam.aspect=w/h;
+  const t=Math.tan(cam.fov*Math.PI/360); cam.position.set(0,0,Math.max(11.8/(2*t),5.9/(2*t*cam.aspect)));
+  cam.updateProjectionMatrix(); cam.lookAt(0,-.9,0);
+}
+addEventListener("resize",rs); rs();
+
+let last=performance.now();
+(function loop(now){
+  const dt=Math.min(.05,(now-last)/1000); last=now;
+  if(shown!==money){ if(Math.abs(shown-money)>.5)shown+=(money-shown)*Math.min(1,dt*3); else shown=money; syncUI(); }
+  servoA+=(servoT-servoA)*Math.min(1,dt*6);
+  horn.rotation.z=servoA*Math.PI/180; flap.rotation.x=-servoA/90*1.1;
+  buzzer.material.emissiveIntensity=now<buzzUntil?.9:0;
+  drops=drops.filter(m=>{
+    const u=m.userData;
+    if(u.st===0){m.position.x+=dt*2; if(m.position.x>=.3){m.position.x=.3;u.st=1}}
+    else if(u.st===1){u.vy-=14*dt;m.position.y+=u.vy*dt; if(m.position.y<=-1.2){m.position.y=-1.2;u.st=2}}
+    else{m.position.x-=dt*2; if(m.position.x<=-.5){m.position.x=-.5;return false}}
+    return true;
+  });
+  R.render(S,cam); requestAnimationFrame(loop);
+})(last);
+
+/* ---------- boot sequence ---------- */
+(async()=>{
+  L(ctr("Snack & Drink"),ctr("Vending Machine")); await sleep(1000);
+  L("Loading...","");
+  for(let i=0;i<COLS;i++){L(undefined,"\u2588".repeat(i+1)); await sleep(150)}
+  await sleep(500);
+  busy=false; readPot();
+})();
+</script>
+</body>
+</html>
